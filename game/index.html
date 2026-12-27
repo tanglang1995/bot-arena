@@ -1,0 +1,129 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>BotArena</title>
+<style>body{font-family:system-ui,sans-serif;margin:20px;background:#10141c;color:#e8ecf3}h1{margin:0 0 4px}
+nav button,button{background:#1d2636;color:#e8ecf3;border:1px solid #3a4a63;border-radius:6px;padding:6px 12px;cursor:pointer;margin:2px}
+button.on{background:#2f6fed}section{display:none}section.on{display:block}table{border-collapse:collapse;margin:10px 0}
+td,th{border:1px solid #3a4a63;padding:4px 10px;text-align:center}input,select,textarea{background:#1d2636;color:#e8ecf3;border:1px solid #3a4a63;border-radius:6px;padding:5px}
+.card{display:inline-block;background:#18202f;border:1px solid #3a4a63;border-radius:10px;padding:12px 18px;margin:6px;min-width:180px}
+.win{color:#5ee08a}.mono{font-family:monospace}.seedline{font-size:30px}.seedline b{font-size:34px}.replayseed{font-size:40px}.replayseed b{font-size:44px}</style></head><body>
+<h1>BotArena</h1><p class="seedline">Sealed-bid delivery duels. Seed <b id="seedShow" class="mono"></b> · log hash <b id="hashShow" class="mono"></b></p>
+<nav id="tabs"></nav>
+<section id="arena"><h2>Arena / live duel</h2>
+<label>Bot A <select id="selA"></select></label> <label>Bot B <select id="selB"></select></label>
+<label>Seed <input id="seedIn" type="number" value="42" style="width:80px"></label>
+<button id="newDuel">New duel</button><button id="stepBtn">Step</button><button id="playBtn">Play</button>
+<button id="pauseBtn">Pause</button><button id="backBtn">Step back</button><button id="endBtn">To end</button>
+<div id="cards"></div><div id="log"></div></section>
+<section id="replay"><h2>Replay</h2><label>Seed <input id="repSeed" type="number" value="42" style="width:80px"></label>
+<button id="repLoad">Load replay</button><button id="repStep">Step</button><button id="repBack">Back</button>
+<p class="replayseed">Seed <b id="repSeedShow" class="mono"></b> · hash <b id="repHash" class="mono"></b></p><div id="repLog"></div></section>
+<section id="board"><h2>Leaderboard (round-robin, both seat orders)</h2>
+<label>Seeds <input id="boardSeeds" value="1,2,3,4,5" style="width:140px"></label><button id="boardRun">Run</button><div id="boardOut"></div></section>
+<section id="compare"><h2>Version comparison</h2>
+<label>Version X <select id="cmpX"></select></label> <label>Version Y <select id="cmpY"></select></label>
+<button id="cmpRun">Compare vs same 3 opponents, same seeds</button><div id="cmpOut"></div></section>
+<section id="dev"><h2>Developer</h2><p>A bot is a function <code>bid(state) -&gt; integer | null</code> where state =
+<code>{order:{size,ceiling}, capacityLeft, ordersLeft, score, opponentScore, seat}</code>.
+Return a bid above cost (3×size) and at most ceiling, or <code>null</code> to pass.</p>
+<button id="expBtn">Export duel log JSON</button>
+<input type="file" id="impFile" accept=".json"><pre id="devOut" class="mono" style="white-space:pre-wrap"></pre></section>
+<script>
+"use strict";
+// Deterministic RNG (mulberry32) + FNV-1a hash: same seed+bots => identical log & hash.
+function rng(seed){let a=seed>>>0;return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function hash(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)}return(h>>>0).toString(16).padStart(8,"0")}
+const COST=3,CAP=24,N=30;
+function orders(seed){const r=rng(seed);return Array.from({length:N},()=>{const size=1+Math.floor(r()*5);
+  return{size,ceiling:Math.max(8,Math.min(28,COST*size+1+Math.floor(r()*(28-COST*size))))}})}
+// Built-in deterministic bots. bid(state)->int|null
+const BOTS={
+ Sprint:s=>s.capacityLeft<s.order.size?null:Math.min(s.order.ceiling,COST*s.order.size+1),
+ Marge:s=>{if(s.capacityLeft<s.order.size)return null;const b=Math.floor(s.order.ceiling*0.85);return b>COST*s.order.size?b:null},
+ Taktik:s=>{if(s.capacityLeft<s.order.size)return null;const scarce=s.capacityLeft<=s.ordersLeft;
+   const frac=scarce?0.9:0.55,b=Math.max(COST*s.order.size+1,Math.floor(s.order.ceiling*frac));
+   return b<=s.order.ceiling?b:null},
+ "Zufall-fix":s=>{if(s.capacityLeft<s.order.size)return null;const r=rng(s.seed*1000+s.index*7+s.seat)();
+   const lo=COST*s.order.size+1;return lo+Math.floor(r*(s.order.ceiling-lo+1))},
+ SprintV2:s=>s.capacityLeft<s.order.size?null:Math.min(s.order.ceiling,COST*s.order.size+2),
+};
+function duel(nameA,nameB,seed){
+  const ords=orders(seed),cap=[CAP,CAP],score=[0,0],log=[];
+  ords.forEach((o,i)=>{
+    const bids=[0,1].map(seat=>{const st={order:o,capacityLeft:cap[seat],ordersLeft:N-i,
+      score:score[seat],opponentScore:score[1-seat],seat,seed,index:i};
+      let b=(seat?BOTS[nameB]:BOTS[nameA])(st);
+      if(b==null||b<=COST*o.size||b>o.ceiling||cap[seat]<o.size)b=null;return b});
+    let winner=-1,reason="both passed/invalid";
+    if(bids[0]!=null&&bids[1]!=null){winner=bids[0]<=bids[1]?0:1;reason=bids[0]===bids[1]?"tie: seat A priority":"lowest valid bid"}
+    else if(bids[0]!=null||bids[1]!=null){winner=bids[0]!=null?0:1;reason="only valid bid"}
+    let profit=0;
+    if(winner>=0){profit=bids[winner]-COST*o.size;cap[winner]-=o.size;score[winner]+=profit}
+    log.push({i,size:o.size,ceiling:o.ceiling,bidA:bids[0],bidB:bids[1],winner,profit,reason,
+      capA:cap[0],capB:cap[1],scoreA:score[0],scoreB:score[1]});
+  });
+  const result={botA:nameA,botB:nameB,seed,scoreA:score[0],scoreB:score[1],
+    winner:score[0]===score[1]?"draw":(score[0]>score[1]?nameA:nameB),log};
+  result.hash=hash(JSON.stringify([nameA,nameB,seed,log]));
+  return result;
+}
+// --- UI ---
+const $=id=>document.getElementById(id),names=Object.keys(BOTS);
+["selA","selB","cmpX","cmpY"].forEach(id=>{names.forEach(n=>{const o=document.createElement("option");o.value=o.textContent=n;$(id).appendChild(o)})});
+$("selB").value="Marge";$("cmpX").value="Sprint";$("cmpY").value="SprintV2";
+const tabs=[["arena","Arena"],["replay","Replay"],["board","Leaderboard"],["compare","Compare"],["dev","Developer"]];
+tabs.forEach(([id,label],k)=>{const b=document.createElement("button");b.textContent=label;if(!k)b.className="on";
+  b.onclick=()=>{document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id===id));
+    [...$("tabs").children].forEach(x=>x.classList.toggle("on",x===b))};$("tabs").appendChild(b)});
+$("arena").classList.add("on");
+let cur=null,shown=0,timer=null;
+function renderLog(el,result,count){
+  let h="<table><tr><th>#</th><th>size</th><th>ceiling</th><th>bid A</th><th>bid B</th><th>winner</th><th>profit</th><th>why</th><th>cap A/B</th><th>score A/B</th></tr>";
+  result.log.slice(0,count).forEach(r=>{h+=`<tr><td>${r.i+1}</td><td>${r.size}</td><td>${r.ceiling}</td><td>${r.bidA??"pass"}</td><td>${r.bidB??"pass"}</td><td class="win">${r.winner<0?"—":(r.winner?result.botB:result.botA)}</td><td>${r.profit}</td><td>${r.reason}</td><td>${r.capA}/${r.capB}</td><td>${r.scoreA}/${r.scoreB}</td></tr>`});
+  let tail="";if(count>=N){const leg2=duel(result.botB,result.botA,result.seed);
+   const totA=result.scoreA+leg2.scoreB,totB=result.scoreB+leg2.scoreA;
+   const mw=totA===totB?"draw":(totA>totB?result.botA:result.botB);
+   tail=`<p><b>Leg 1 (seats as shown): ${result.winner}</b> (${result.scoreA}–${result.scoreB}) · `+
+   `<b>Leg 2 (seats swapped): ${leg2.winner}</b> (${leg2.scoreA}–${leg2.scoreB}) · `+
+   `<b>Match total: ${result.botA} ${totA} – ${totB} ${result.botB} → ${mw}</b></p>`}
+  el.innerHTML=h+"</table>"+tail;
+}
+function renderCards(){const r=cur.log[Math.max(0,shown-1)]||{capA:CAP,capB:CAP,scoreA:0,scoreB:0};
+  $("cards").innerHTML=[["A",cur.botA,r.capA,r.scoreA],["B",cur.botB,r.capB,r.scoreB]]
+   .map(([s,n,c,sc])=>`<div class="card"><b>Seat ${s}: ${n}</b><br>capacity left ${c}<br>score ${sc}</div>`).join("")
+   +`<div class="card">order ${shown}/${N}</div>`}
+function newDuel(){cur=duel($("selA").value,$("selB").value,+$("seedIn").value||0);shown=0;
+  $("seedShow").textContent=cur.seed;$("hashShow").textContent=cur.hash;renderCards();renderLog($("log"),cur,0)}
+$("newDuel").onclick=newDuel;
+$("stepBtn").onclick=()=>{shown=Math.min(N,shown+1);renderCards();renderLog($("log"),cur,shown)};
+$("backBtn").onclick=()=>{shown=Math.max(0,shown-1);renderCards();renderLog($("log"),cur,shown)};
+$("endBtn").onclick=()=>{shown=N;renderCards();renderLog($("log"),cur,shown)};
+$("playBtn").onclick=()=>{clearInterval(timer);timer=setInterval(()=>{if(shown>=N)return clearInterval(timer);$("stepBtn").click()},400)};
+$("pauseBtn").onclick=()=>clearInterval(timer);
+let rep=null,repShown=0;
+$("repLoad").onclick=()=>{rep=duel($("selA").value,$("selB").value,+$("repSeed").value||0);repShown=0;
+  $("repSeedShow").textContent=rep.seed;$("repHash").textContent=rep.hash;renderLog($("repLog"),rep,0)};
+$("repStep").onclick=()=>{if(rep){repShown=Math.min(N,repShown+1);renderLog($("repLog"),rep,repShown)}};
+$("repBack").onclick=()=>{if(rep){repShown=Math.max(0,repShown-1);renderLog($("repLog"),rep,repShown)}};
+$("boardRun").onclick=()=>{const seeds=$("boardSeeds").value.split(",").map(x=>+x||0);
+  const st={};names.forEach(n=>st[n]={w:0,d:0,l:0,pts:0,score:0});
+  names.forEach(a=>names.forEach(b=>{if(a===b)return;seeds.forEach(sd=>{const r=duel(a,b,sd);
+    st[a].score+=r.scoreA;st[b].score+=r.scoreB;
+    if(r.scoreA>r.scoreB){st[a].w++;st[b].l++;st[a].pts+=3}else if(r.scoreA<r.scoreB){st[b].w++;st[a].l++;st[b].pts+=3}
+    else{st[a].d++;st[b].d++;st[a].pts++;st[b].pts++}})}));
+  const rows=Object.entries(st).sort((x,y)=>y[1].pts-x[1].pts||y[1].score-x[1].score);
+  $("boardOut").innerHTML="<table><tr><th>bot</th><th>W</th><th>D</th><th>L</th><th>league pts</th><th>total score</th></tr>"+
+   rows.map(([n,s])=>`<tr><td>${n}</td><td>${s.w}</td><td>${s.d}</td><td>${s.l}</td><td>${s.pts}</td><td>${s.score}</td></tr>`).join("")+"</table>"};
+$("cmpRun").onclick=()=>{const opps=names.filter(n=>n!==$("cmpX").value&&n!==$("cmpY").value).slice(0,3),seeds=[1,2,3];
+  let h="<table><tr><th>opponent</th><th>seed</th><th>X score</th><th>Y score</th><th>changed orders</th></tr>";
+  opps.forEach(o=>seeds.forEach(sd=>{const rx=duel($("cmpX").value,o,sd),ry=duel($("cmpY").value,o,sd);
+    const changed=rx.log.filter((r,i)=>r.winner!==ry.log[i].winner||r.bidA!==ry.log[i].bidA).map(r=>r.i+1);
+    h+=`<tr><td>${o}</td><td>${sd}</td><td>${rx.scoreA}</td><td>${ry.scoreA}</td><td>${changed.join(",")||"none"}</td></tr>`}));
+  $("cmpOut").innerHTML=h+"</table>"};
+function exportDuelLogJson(){const blob=new Blob([JSON.stringify(cur,null,2)],{type:"application/json"});
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="botarena-duel.json";a.click()}
+$("expBtn").onclick=exportDuelLogJson;
+function importDuelLogJson(file){file.text().then(t=>{const d=JSON.parse(t);
+  const check=duel(d.botA,d.botB,d.seed);
+  $("devOut").textContent=`imported ${d.botA} vs ${d.botB} seed ${d.seed}: stored hash ${d.hash}, recomputed ${check.hash}, match=${d.hash===check.hash}`})}
+$("impFile").onchange=e=>importDuelLogJson(e.target.files[0]);
+newDuel();$("boardRun").click();$("cmpRun").click();$("repLoad").click();
+</script></body></html>
