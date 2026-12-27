@@ -125,5 +125,13 @@ function importDuelLogJson(file){file.text().then(t=>{const d=JSON.parse(t);
   const check=duel(d.botA,d.botB,d.seed);
   $("devOut").textContent=`imported ${d.botA} vs ${d.botB} seed ${d.seed}: stored hash ${d.hash}, recomputed ${check.hash}, match=${d.hash===check.hash}`})}
 $("impFile").onchange=e=>importDuelLogJson(e.target.files[0]);
+// Keyboard stepping: Space / ArrowRight advances the visible duel or replay,
+// ArrowLeft steps back. Ignored while typing in an input or select.
+document.addEventListener("keydown",e=>{
+  if(/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;
+  const replayOn=$("replay").classList.contains("on");
+  if(e.code==="Space"||e.key==="ArrowRight"){e.preventDefault();$(replayOn?"repStep":"stepBtn").click()}
+  else if(e.key==="ArrowLeft"){e.preventDefault();$(replayOn?"repBack":"backBtn").click()}
+});
 newDuel();$("boardRun").click();$("cmpRun").click();$("repLoad").click();
 </script></body></html>
